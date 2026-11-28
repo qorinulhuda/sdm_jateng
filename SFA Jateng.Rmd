@@ -1,0 +1,113 @@
+---
+title: "SFA Jateng"
+author: "Huda"
+date: "2025-10-26"
+output: html_document
+---
+
+```{r}
+library(readxl)
+data <- read_excel("IPM_Jateng.xlsx",sheet = "Dataset2")
+View(data)
+```
+
+```{r}
+sfa_analysis <- function(data, yvar, xvars) {
+  if (!require(frontier)) install.packages("frontier", dependencies = TRUE)
+  library(frontier)
+  
+  formula_str <- as.formula(paste(yvar, "~", paste(xvars, collapse = " + ")))
+  
+  cat("===============================================================\n")
+  cat("   STAGE 1: Uji Inefisiensi Awal (Uji LR antara OLS vs SFA)\n")
+  cat("===============================================================\n")
+  
+  # Model OLS biasa
+  model_ols <- lm(formula_str, data = data)
+  ll_ols <- logLik(model_ols)
+  
+  # Model SFA (half-normal)
+  model_sfa <- sfa(formula_str, data = data)
+  ll_sfa <- logLik(model_sfa)
+  
+  # Uji rasio log-likelihood
+  LR_stat <- as.numeric(-2 * (ll_ols - ll_sfa))
+  p_value <- pchisq(LR_stat, df = 1, lower.tail = FALSE)
+  
+  cat("LR Statistic :", round(LR_stat, 4), "\n")
+  cat("p-value      :", round(p_value, 4), "\n\n")
+  
+  if (p_value > 0.05) {
+    cat(">> Hasil: Inefisiensi TIDAK signifikan.\n")
+    cat(">> Gunakan model Regresi Linear Biasa.\n\n")
+    
+    summary(model_ols)
+    par(mfrow = c(2, 2))
+    plot(model_ols)
+    
+    hasil <- list(
+      model = model_ols,
+      type = "Linear",
+      distribusi = "None",
+      ranking = NULL
+    )
+    
+  } else {
+    cat(">> Hasil: Inefisiensi SIGNIFIKAN.\n")
+    cat(">> Lanjut ke pemilihan distribusi inefisiensi (Half vs Truncated Normal)\n\n")
+    
+    # Model Half Normal dan Truncated Normal
+    model_half <- sfa(formula_str, data = data, ineffDecrease = TRUE, truncNorm = FALSE)
+    model_trunc <- sfa(formula_str, data = data, ineffDecrease = TRUE, truncNorm = TRUE)
+    
+    ll_half <- logLik(model_half)
+    ll_trunc <- logLik(model_trunc)
+    
+    cat("Log-likelihood Half Normal     :", ll_half, "\n")
+    cat("Log-likelihood Truncated Normal :", ll_trunc, "\n\n")
+    
+    if (ll_trunc > ll_half) {
+      cat(">> Distribusi inefisiensi TERPILIH: Truncated Normal\n\n")
+      best_model <- model_trunc
+      dist_type <- "Truncated Normal"
+    } else {
+      cat(">> Distribusi inefisiensi TERPILIH: Half Normal\n\n")
+      best_model <- model_half
+      dist_type <- "Half Normal"
+    }
+    
+    # Hitung efisiensi
+    eff <- efficiencies(best_model)
+    data$Efisiensi <- eff
+    ranking <- data[order(-data$Efisiensi), c("Wilayah", yvar, "Efisiensi")]
+    ranking$Rank <- 1:nrow(ranking)
+    
+    cat(">> Ringkasan Efisiensi Teknis (Top 5):\n")
+    print(head(ranking, 5))
+    
+    hasil <- list(
+      model = best_model,
+      type = "SFA",
+      distribusi = dist_type,
+      ranking = ranking
+    )
+  }
+  
+  return(hasil)
+}
+
+```
+
+
+```{r}
+
+hasil <- sfa_analysis(
+  data = data,
+  yvar = "IPM",
+  xvars = c("X1", "X2", "X3", "X4")
+)
+
+View(hasil$ranking)
+
+```
+

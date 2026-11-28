@@ -1,0 +1,639 @@
+---
+title: "Jateng SDM"
+author: "Huda"
+date: "2025-10-30"
+output: html_document
+---
+
+#Library
+```{r}
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(maps)
+  library(raster)
+  #library(maptools)
+  library(sp)
+  library(spdep)
+  library(gstat)
+  library(dplyr)
+  library(sf)
+  library(spatialreg)
+  library(lwgeom)
+  library(spgwr)
+  library(car)
+  library(lmtest)
+  library(GWmodel)
+  library(readxl)
+  library(zoo)
+  library(tseries)
+  library(SciViews)
+  library(xfun)
+  library(tmaptools)
+  #library(rgdal)
+  library(terra)
+  library(tmap)
+  library(PerformanceAnalytics)
+})
+```
+
+
+#Load Data SDM
+```{r}
+#Import Data
+SDM_Jateng <- read_excel("SDM_Jateng.xlsx", sheet = "dataset")
+head(SDM_Jateng)
+```
+
+
+#Load SHP
+```{r}
+library(sf)
+peta.jateng <- read_sf("RBI_50K_2023_Jawa Tengah.x26272/RBI_50K_2023_Jawa Tengah.shp") 
+head(peta.jateng)
+```
+
+#Digabungkan
+```{r}
+SDM_Jateng <- SDM_Jateng %>%
+  mutate(Wilayah = toupper(trimws(Wilayah)))
+peta.jateng <- peta.jateng %>%
+  mutate(NAMOBJ = toupper(trimws(NAMOBJ)))   
+# 3️⃣ Lakukan penggabungan berdasarkan nama wilayah
+jateng_merged <- peta.jateng %>%
+  left_join(SDM_Jateng, by = c("NAMOBJ" = "Wilayah"))
+View(jateng_merged)
+```
+
+%Sebaran PDRB
+```{r}
+ggplot(data = jateng_merged) +
+  geom_sf(aes(fill = pdrb), color = "white", size = 0.3) +
+  scale_fill_viridis_c(option = "magma", name = "PDRB (miliar Rp)", direction = -1) +
+  labs(
+    title = "Sebaran PDRB di Jawa Tengah",
+    subtitle = "Sumber: SDM_Jateng.xlsx dan RBI_50K_2023",
+    caption = "Visualisasi: ggplot2"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    legend.position = "right"
+  )
+
+
+```
+
+
+
+
+#Analisis Regresi
+```{r}
+
+##Regresi Klasik #Ordinary Least Square (OLS)
+reglin <- lm(pdrb ~ X1 + X2 + X3 + X4 + X5 + X6, data=SDM_Jateng)
+summary(reglin)
+#Dari hasil analisis OLS, didapatkan bahwa variabel x5 dan x6 signifikan. 
+#Selain itu, nilai R-square sebesar 0.5818 menunjukkan bahwa sekitar 58.18% varians PDRB dapat dijelaskan oleh variabel prediktor. 
+#Kemudian dilakukan uji asumsi untuk residual dari model OLS.
+
+## Uji Asumsi
+err.ols <- residuals(reglin)
+vif(reglin)             # Multicollinearity test
+shapiro.test(err.ols)   # Saphiro test for normality of residuals
+bptest(reglin)          # Breusch-Pagan test for heteroskedasticity
+durbinWatsonTest(reglin)
+```
+#GWR
+```{r}
+# Hilangkan komponen Z (buat jadi 2D saja)
+jateng_merged <- st_zm(jateng_merged, drop = TRUE, what = "ZM")
+
+# Transformasi CRS (kalau belum)
+jateng_merged <- st_transform(jateng_merged, crs = 32749)
+
+# Definisikan formula
+form_gwr <- pdrb ~ X1 + X2 + X3 + X4 + X5 + X6
+
+### Model 1
+# Fixed Gaussian
+bw <- gwr.sel(form_gwr, data = as(jateng_merged, "Spatial"))
+
+# Jalankan model GWR
+gwr_model <- gwr(form_gwr,
+                 data = as(jateng_merged, "Spatial"),
+                 bandwidth = bw,
+                 hatmatrix = TRUE,
+                 se.fit = TRUE)
+gwr_model
+
+### Model 2
+# Addaptive
+bw1 <- gwr.sel(form_gwr, data = as(jateng_merged, "Spatial"),adapt=T)
+gwr.ag <- gwr(form_gwr,
+              data=as(jateng_merged, "Spatial"), adapt=bw1,
+              hatmatrix=TRUE, se.fit=TRUE)
+gwr.ag
+
+### Model 3
+# Bi-Square
+bw2 <- gwr.sel(form_gwr,
+                 data=as(jateng_merged, "Spatial"), gweight=gwr.bisquare)
+gwr.bi <- gwr(form_gwr,
+              data=as(jateng_merged, "Spatial"), gweight=gwr.bisquare,
+              bandwidth = bw2, hatmatrix=TRUE)
+gwr.bi
+
+# Terpilih bandwich bi-square
+```
+#Ringkasan model
+```{r}
+# Melihat bandwidth optimal
+bw2
+
+# Ringkasan model secara umum
+gwr.bi
+
+# Ringkasan statistik dari data hasil GWR
+summary(gwr.bi$SDF@data)
+
+#Di sini kamu bisa lihat:
+
+#nilai local R²,
+
+#koefisien lokal untuk tiap variabel (X1–X7),
+
+#serta seberapa besar variasi antar wilayah.
+```
+#gabungkan ke data spasial
+```{r}
+jateng_merged$coef_X1 <- gwr.bi$SDF$X1
+jateng_merged$coef_X3 <- gwr.bi$SDF$X2
+jateng_merged$coef_X4 <- gwr.bi$SDF$X3
+jateng_merged$coef_X5 <- gwr.bi$SDF$X4
+jateng_merged$coef_X6 <- gwr.bi$SDF$X5
+jateng_merged$coef_X7 <- gwr.bi$SDF$X6
+jateng_merged$r2_local <- gwr.bi$SDF$localR2
+
+```
+
+#Buat tabel hasil GWR per kabupaten/kota
+```{r}
+# Ekstrak hasil penting ke data frame
+hasil_gwr <- jateng_merged %>%
+  st_drop_geometry() %>%
+  select(NAMOBJ, coef_X1, coef_X3, coef_X4, coef_X5, coef_X6, coef_X7, r2_local)
+
+View(hasil_gwr)
+```
+
+#Visualisasi peta hasil GWR
+```{r}
+library(ggplot2)
+
+ggplot(jateng_merged) +
+  geom_sf(aes(fill = r2_local)) +
+  scale_fill_viridis_c() +
+  labs(title = "Nilai R² Lokal Model GWR - Jawa Tengah",
+       fill = "R² Lokal") +
+  theme_minimal()
+
+```
+
+#Peta koefisien salah satu variabel (misal X1)
+```{r}
+ggplot(jateng_merged) +
+  geom_sf(aes(fill = coef_X1)) +
+  scale_fill_viridis_c(option = "plasma") +
+  labs(title = "Koefisien Lokal X1 terhadap PDRB (Model GWR)",
+       fill = "Koef X1") +
+  theme_minimal()
+
+jateng_merged$t_X1 <- gwr_model$SDF$X1 / gwr_model$SDF$X1_se
+jateng_merged$t_X2 <- gwr_model$SDF$X2 / gwr_model$SDF$X2_se
+jateng_merged$t_X3 <- gwr_model$SDF$X3 / gwr_model$SDF$X3_se
+jateng_merged$t_X4 <- gwr_model$SDF$X4 / gwr_model$SDF$X4_se
+jateng_merged$t_X5 <- gwr_model$SDF$X5 / gwr_model$SDF$X5_se
+jateng_merged$t_X6 <- gwr_model$SDF$X6 / gwr_model$SDF$X6_se
+```
+
+
+#Uji t
+```{r}
+# Hitung uji t lokal untuk semua variabel
+jateng_merged$t_X1 <- gwr.bi$SDF$X1 / gwr.bi$SDF$X1_se
+jateng_merged$t_X2 <- gwr.bi$SDF$X2 / gwr.bi$SDF$X2_se
+jateng_merged$t_X3 <- gwr.bi$SDF$X3 / gwr.bi$SDF$X3_se
+jateng_merged$t_X4 <- gwr.bi$SDF$X4 / gwr.bi$SDF$X4_se
+jateng_merged$t_X5 <- gwr.bi$SDF$X5 / gwr.bi$SDF$X5_se
+jateng_merged$t_X6 <- gwr.bi$SDF$X6 / gwr.bi$SDF$X6_se
+
+```
+
+#Visualisasi p-value
+```{r}
+library(ggplot2)
+
+ggplot(jateng_merged) +
+  geom_sf(aes(fill = abs(t_X1) > 1.96)) +
+  scale_fill_manual(values = c("FALSE" = "grey80", "TRUE" = "darkred")) +
+  labs(title = "Signifikansi Lokal Variabel X1 terhadap PDRB",
+       fill = "Signifikan (|t| > 1.96)") +
+  theme_minimal()
+
+```
+
+```{r}
+ggplot(jateng_merged) +
+  geom_sf(aes(fill = abs(t_X6) > 1.96)) +
+  scale_fill_manual(values = c("FALSE" = "grey80", "TRUE" = "darkred")) +
+  labs(title = "Signifikansi Lokal Variabel X1 terhadap PDRB",
+       fill = "Signifikan (|t| > 1.96)") +
+  theme_minimal()
+
+```
+
+
+
+
+```{r}
+ggplot(jateng_merged) +
+  geom_sf(aes(fill = coef_X1)) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red",
+                       midpoint = 0) +
+  labs(title = "Koefisien Lokal X1 terhadap PDRB (Model GWR)",
+       fill = "Koefisien X1") +
+  theme_minimal()
+
+```
+
+#Pvalue
+```{r}
+# Hitung t-value dan p-value untuk setiap variabel
+vars <- c("X1","X3","X4","X5","X6","X7")
+# Simpan hasil GWR ke sf object
+jateng_gwr <- st_as_sf(gwr.bi$SDF)
+
+jateng_gwr$X1_t <- jateng_gwr$X1 / sqrt(jateng_gwr$X1_se^2)
+jateng_gwr$X1_p <- 2 * (1 - pnorm(abs(jateng_gwr$X1_t)))
+
+jateng_gwr$X2_t <- jateng_gwr$X2 / sqrt(jateng_gwr$X2_se^2)
+jateng_gwr$X2_p <- 2 * (1 - pnorm(abs(jateng_gwr$X2_t)))
+
+jateng_gwr$X3_t <- jateng_gwr$X3 / sqrt(jateng_gwr$X3_se^2)
+jateng_gwr$X3_p <- 2 * (1 - pnorm(abs(jateng_gwr$X3_t)))
+
+jateng_gwr$X4_t <- jateng_gwr$X4 / sqrt(jateng_gwr$X4_se^2)
+jateng_gwr$X4_p <- 2 * (1 - pnorm(abs(jateng_gwr$X4_t)))
+
+jateng_gwr$X5_t <- jateng_gwr$X5 / sqrt(jateng_gwr$X5_se^2)
+jateng_gwr$X5_p <- 2 * (1 - pnorm(abs(jateng_gwr$X5_t)))
+
+jateng_gwr$X6_t <- jateng_gwr$X6 / sqrt(jateng_gwr$X6_se^2)
+jateng_gwr$X6_p <- 2 * (1 - pnorm(abs(jateng_gwr$X6_t)))
+
+library(ggplot2)
+
+ggplot(jateng_gwr) +
+  geom_sf(aes(fill = X1_p < 0.1), color = "grey50") +
+  scale_fill_manual(values = c("TRUE" = "darkred", "FALSE" = "lightgrey"),
+                    labels = c("Tidak Signifikan", "Signifikan"),
+                    name = "p < 0.1") +
+  labs(title = "Peta Signifikansi Lokal Variabel X1",
+       subtitle = "Daerah signifikan ditandai warna merah",
+       caption = "Sumber: Hasil estimasi GWR, diolah") +
+  theme_minimal()
+
+```
+
+```{r}
+jateng_gwr$X3_t <- jateng_gwr$X3 / sqrt(jateng_gwr$X3_se^2)
+jateng_gwr$X3_p <- 2 * (1 - pnorm(abs(jateng_gwr$X3_t)))
+ggplot(jateng_gwr) +
+  geom_sf(aes(fill = X3_p < 0.1), color = "grey50") +
+  scale_fill_manual(values = c("TRUE" = "darkred", "FALSE" = "lightgrey")) +
+  labs(title = "Peta Signifikansi Lokal Variabel X3",
+       subtitle = "p < 0.1 menunjukkan pengaruh signifikan",
+       caption = "Sumber: Hasil estimasi GWR, diolah") +
+  theme_minimal()
+
+jateng_gwr$X4_t <- jateng_gwr$X4 / sqrt(jateng_gwr$X4_se^2)
+jateng_gwr$X4_p <- 2 * (1 - pnorm(abs(jateng_gwr$X4_t)))
+jateng_gwr$X5_t <- jateng_gwr$X5 / sqrt(jateng_gwr$X5_se^2)
+jateng_gwr$X5_p <- 2 * (1 - pnorm(abs(jateng_gwr$X5_t)))
+jateng_gwr$X6_t <- jateng_gwr$X6 / sqrt(jateng_gwr$X6_se^2)
+jateng_gwr$X6_p <- 2 * (1 - pnorm(abs(jateng_gwr$X6_t)))
+jateng_gwr$X7_t <- jateng_gwr$X7 / sqrt(jateng_gwr$X7_se^2)
+jateng_gwr$X7_p <- 2 * (1 - pnorm(abs(jateng_gwr$X7_t)))
+
+ggplot(jateng_gwr) +
+  geom_sf(aes(fill = X4_p < 0.1), color = "grey50") +
+  scale_fill_manual(values = c("TRUE" = "darkred", "FALSE" = "lightgrey")) +
+  labs(title = "Peta Signifikansi Lokal Variabel X4",
+       subtitle = "p < 0.05 menunjukkan pengaruh signifikan",
+       caption = "Sumber: Hasil estimasi GWR, diolah") +
+  theme_minimal()
+
+ggplot(jateng_gwr) +
+  geom_sf(aes(fill = X5_p < 0.1), color = "grey50") +
+  scale_fill_manual(values = c("TRUE" = "darkred", "FALSE" = "lightgrey")) +
+  labs(title = "Peta Signifikansi Lokal Variabel X5",
+       subtitle = "p < 0.05 menunjukkan pengaruh signifikan",
+       caption = "Sumber: Hasil estimasi GWR, diolah") +
+  theme_minimal()
+
+ggplot(jateng_gwr) +
+  geom_sf(aes(fill = X6_p < 0.1), color = "grey50") +
+  scale_fill_manual(values = c("TRUE" = "darkred", "FALSE" = "lightgrey")) +
+  labs(title = "Peta Signifikansi Lokal Variabel X6",
+       subtitle = "p < 0.05 menunjukkan pengaruh signifikan",
+       caption = "Sumber: Hasil estimasi GWR, diolah") +
+  theme_minimal()
+
+ggplot(jateng_gwr) +
+  geom_sf(aes(fill = X7_p < 0.1), color = "grey50") +
+  scale_fill_manual(values = c("TRUE" = "darkred", "FALSE" = "lightgrey")) +
+  labs(title = "Peta Signifikansi Lokal Variabel X7",
+       subtitle = "p < 0.05 menunjukkan pengaruh signifikan",
+       caption = "Sumber: Hasil estimasi GWR, diolah") +
+  theme_minimal()
+
+```
+#Pengaruh X1
+```{r}
+library(ggplot2)
+library(sf)
+library(ggspatial)
+
+# Filter wilayah signifikan (p < 0.1)
+jateng_sig_X1 <- jateng_gwr[jateng_gwr$X1_p < 0.1, ]
+
+# Tentukan rentang warna sesuai nilai koefisien
+range_X1 <- range(jateng_sig_X1$X1, na.rm = TRUE)
+
+# Plot peta
+ggplot() +
+  geom_sf(data = jateng_gwr, fill = "grey90", color = "white") +  # latar semua wilayah
+  geom_sf(data = jateng_sig_X1, aes(fill = X1), color = "grey40", linewidth = 0.4) +  # warna berdasar koef
+  scale_fill_gradientn(
+    colours = c("#fee8c8", "#fdbb84", "#e34a33"),  # palet oranye-merah seperti contohmu
+    limits = range_X1,
+    name = "Koefisien X1",
+    guide = guide_colorbar(
+      barwidth = 0.6,
+      barheight = 6,
+      title.position = "top",
+      title.hjust = 0.5
+    )
+  ) +
+  labs(
+    title = "Pengaruh Variabel X1 terhadap PDRB",
+    subtitle = "Variabel X1 memiliki pengaruh yang bervariasi secara spasial terhadap PDRB (GWR)",
+    caption = "Sumber: Hasil estimasi GWR, diolah"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11),
+    legend.position = c(0.9, 0.4),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    panel.grid = element_line(color = "transparent")
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_fancy_orienteering)
+
+```
+
+
+#Pengaruh X1
+```{r}
+library(ggplot2)
+library(sf)
+library(ggspatial)
+
+# Filter wilayah signifikan (p < 0.1)
+jateng_sig_X2 <- jateng_gwr[jateng_gwr$X2_p < 0.1, ]
+
+# Tentukan rentang warna sesuai nilai koefisien
+range_X2 <- range(jateng_sig_X2$X2, na.rm = TRUE)
+
+# Plot peta
+ggplot() +
+  geom_sf(data = jateng_gwr, fill = "grey90", color = "white") +  # latar semua wilayah
+  geom_sf(data = jateng_sig_X2, aes(fill = X2), color = "grey40", linewidth = 0.4) +  # warna berdasar koef
+  scale_fill_gradientn(
+    colours = c("#fee8c8", "#fdbb84", "#e34a33"),  # palet oranye-merah seperti contohmu
+    limits = range_X1,
+    name = "Koefisien X2",
+    guide = guide_colorbar(
+      barwidth = 0.6,
+      barheight = 6,
+      title.position = "top",
+      title.hjust = 0.5
+    )
+  ) +
+  labs(
+    title = "Pengaruh Variabel X2 terhadap PDRB",
+    subtitle = "Variabel X2 memiliki pengaruh yang bervariasi secara spasial terhadap PDRB (GWR)",
+    caption = "Sumber: Hasil estimasi GWR, diolah"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11),
+    legend.position = c(1.1, 0.4),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    panel.grid = element_line(color = "transparent")
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_fancy_orienteering)
+
+```
+
+#Pengaruh X3
+```{r}
+library(ggplot2)
+library(sf)
+library(ggspatial)
+
+# Filter wilayah signifikan (p < 0.1)
+jateng_sig_X3 <- jateng_gwr[jateng_gwr$X3_p < 0.1, ]
+
+# Tentukan rentang warna sesuai nilai koefisien
+range_X3 <- range(jateng_sig_X3$X3, na.rm = TRUE)
+
+# Plot peta
+ggplot() +
+  geom_sf(data = jateng_gwr, fill = "grey90", color = "white") +  # latar semua wilayah
+  geom_sf(data = jateng_sig_X3, aes(fill = X3), color = "grey40", linewidth = 0.4) +  # warna berdasar koef
+  scale_fill_gradientn(
+    colours = c("#fee8c8", "#fdbb84", "#e34a33"),  # palet oranye-merah seperti contohmu
+    limits = range_X3,
+    name = "Koefisien X3",
+    guide = guide_colorbar(
+      barwidth = 0.6,
+      barheight = 6,
+      title.position = "top",
+      title.hjust = 0.5
+    )
+  ) +
+  labs(
+    title = "Pengaruh Variabel X3 terhadap PDRB",
+    subtitle = "Variabel X3 memiliki pengaruh yang bervariasi secara spasial terhadap PDRB (GWR)",
+    caption = "Sumber: Hasil estimasi GWR, diolah"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11),
+    legend.position = c(0.9, 0.4),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    panel.grid = element_line(color = "transparent")
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_fancy_orienteering)
+
+```
+#Pengaruh X4
+
+```{r}
+library(ggplot2)
+library(sf)
+library(ggspatial)
+
+# Filter wilayah signifikan (p < 0.1)
+jateng_sig_X4 <- jateng_gwr[jateng_gwr$X4_p < 0.1, ]
+
+# Tentukan rentang warna sesuai nilai koefisien
+range_X4 <- range(jateng_sig_X4$X4, na.rm = TRUE)
+
+# Plot peta
+ggplot() +
+  geom_sf(data = jateng_gwr, fill = "grey90", color = "white") +  # latar semua wilayah
+  geom_sf(data = jateng_sig_X4, aes(fill = X4), color = "grey40", linewidth = 0.4) +  # warna berdasar koef
+  scale_fill_gradientn(
+    colours = c("#fee8c8", "#fdbb84", "#e34a33"),  # palet oranye-merah seperti contohmu
+    limits = range_X4,
+    name = "Koefisien X4",
+    guide = guide_colorbar(
+      barwidth = 0.6,
+      barheight = 6,
+      title.position = "top",
+      title.hjust = 0.5
+    )
+  ) +
+  labs(
+    title = "Pengaruh Variabel X4 terhadap PDRB",
+    subtitle = "Variabel X4 memiliki pengaruh yang bervariasi secara spasial terhadap PDRB (GWR)",
+    caption = "Sumber: Hasil estimasi GWR, diolah"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11),
+    legend.position = c(1.1, 0.4),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    panel.grid = element_line(color = "transparent")
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_fancy_orienteering)
+```
+
+#Pengaruh X5
+```{r}
+library(ggplot2)
+library(sf)
+library(ggspatial)
+
+# Filter wilayah signifikan (p < 0.1)
+jateng_sig_X5 <- jateng_gwr[jateng_gwr$X5_p < 0.1, ]
+
+# Tentukan rentang warna sesuai nilai koefisien
+range_X5 <- range(jateng_sig_X5$X5, na.rm = TRUE)
+
+# Plot peta
+ggplot() +
+  geom_sf(data = jateng_gwr, fill = "grey90", color = "white") +  # latar semua wilayah
+  geom_sf(data = jateng_sig_X5, aes(fill = X5), color = "grey40", linewidth = 0.4) +  # warna berdasar koef
+  scale_fill_gradientn(
+    colours = c("#fee8c8", "#fdbb84", "#e34a33"),  # palet oranye-merah seperti contohmu
+    limits = range_X5,
+    name = "Koefisien X5",
+    guide = guide_colorbar(
+      barwidth = 0.6,
+      barheight = 6,
+      title.position = "top",
+      title.hjust = 0.5
+    )
+  ) +
+  labs(
+    title = "Pengaruh Variabel X5 terhadap PDRB",
+    subtitle = "Variabel X5 memiliki pengaruh yang bervariasi secara spasial terhadap PDRB (GWR)",
+    caption = "Sumber: Hasil estimasi GWR, diolah"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11),
+    legend.position = c(1.1, 0.4),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    panel.grid = element_line(color = "transparent")
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_fancy_orienteering)
+```
+#Pengaruh X6
+```{r}
+library(ggplot2)
+library(sf)
+library(ggspatial)
+
+# Filter wilayah signifikan (p < 0.1)
+jateng_sig_X6 <- jateng_gwr[jateng_gwr$X6_p < 0.1, ]
+
+# Tentukan rentang warna sesuai nilai koefisien
+range_X6 <- range(jateng_sig_X6$X6, na.rm = TRUE)
+
+# Plot peta
+ggplot() +
+  geom_sf(data = jateng_gwr, fill = "grey90", color = "white") +  # latar semua wilayah
+  geom_sf(data = jateng_sig_X6, aes(fill = X6), color = "grey40", linewidth = 0.4) +  # warna berdasar koef
+  scale_fill_gradientn(
+    colours = c("#fee8c8", "#fdbb84", "#e34a33"),  # palet oranye-merah seperti contohmu
+    limits = range_X6,
+    name = "Koefisien X6",
+    guide = guide_colorbar(
+      barwidth = 0.6,
+      barheight = 6,
+      title.position = "top",
+      title.hjust = 0.5
+    )
+  ) +
+  labs(
+    title = "Pengaruh Variabel X6 terhadap PDRB",
+    subtitle = "Variabel X6 memiliki pengaruh yang bervariasi secara spasial terhadap PDRB (GWR)",
+    caption = "Sumber: Hasil estimasi GWR, diolah"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11),
+    legend.position = c(1.1, 0.4),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    panel.grid = element_line(color = "transparent")
+  ) +
+  annotation_scale(location = "bl", width_hint = 0.4) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         style = north_arrow_fancy_orienteering)
+```
+
